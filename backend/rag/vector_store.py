@@ -59,9 +59,12 @@ def create_source_documents(sources: list[ScrapedSource]) -> list[Document]:
             metadata={
                 "source": source["url"],
                 "title": source.get("title") or "",
+                # 1-based index — the citation handle the LLM uses inline.
+                # Positional in ranked order, so [1] is always the best-ranked source.
+                "source_index": idx,
             },
         )
-        for source in sources
+        for idx, source in enumerate(sources, start=1)
         if source.get("text") and source.get("url")
     ]
 

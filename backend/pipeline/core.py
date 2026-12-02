@@ -17,7 +17,7 @@ import asyncio
 import logging
 import time
 
-from chains.report_chain import get_report_generation_chain
+from chains.report_chain import get_report_generation_chain, assemble_report
 from rag.vector_store import create_ephemeral_vector_store, ingest_sources
 from .fetch import Fetcher
 from .planner import plan_queries
@@ -84,10 +84,16 @@ async def run_research_pipeline(topic: str, max_sources: int, on_event=None) -> 
     try:
         chunks = await asyncio.to_thread(ingest_sources, store, sources)
 
-        # 6. Synthesize — retrieval + report generation (async LCEL)
+        # 6. Synthesize — retrieval + report generation (async LCEL),
+        # then the verification pass assembles the final report: citations
+        # validated, source list built from real metadata, never the LLM.
         await emit("synthesizing", {})
         chain = get_report_generation_chain(store, chunks)
-        report = await chain.ainvoke(topic)
+        draft = await chain.ainvoke(topic)
+        report = assemble_report(
+            draft, topic,
+            [{"url": s["url"], "title": s.get("title") or ""} for s in sources],
+        )
     finally:
         # Ephemeral client memory is reclaimed on GC; deleting the collection
         # releases it deterministically instead of at the collector's leisure.

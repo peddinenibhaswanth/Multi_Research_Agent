@@ -44,7 +44,7 @@ class Settings(BaseSettings):
     # model is abandoned in seconds, not minutes (library default is 6 retries!).
     SYNTHESIS_TIMEOUT: int = int(os.getenv("SYNTHESIS_TIMEOUT", 60))
     FAST_TIMEOUT: int = int(os.getenv("FAST_TIMEOUT", 30))
-    SYNTHESIS_MAX_OUTPUT_TOKENS: int = int(os.getenv("SYNTHESIS_MAX_OUTPUT_TOKENS", 4096))
+    SYNTHESIS_MAX_OUTPUT_TOKENS: int = int(os.getenv("SYNTHESIS_MAX_OUTPUT_TOKENS", 3000))
     FAST_MAX_OUTPUT_TOKENS: int = int(os.getenv("FAST_MAX_OUTPUT_TOKENS", 2048))
 
     # Pipeline settings (M1)
