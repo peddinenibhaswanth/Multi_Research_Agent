@@ -57,3 +57,5 @@ dist/
 build/
 .pytest_cache/
 .coverage
+# local cache artifacts
+backend/research_cache.db*
