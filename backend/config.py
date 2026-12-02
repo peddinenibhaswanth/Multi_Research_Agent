@@ -30,8 +30,8 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------
 
     # Synthesis chain (final report generation — quality matters most)
-    GEMINI_SYNTHESIS_MODEL: str = os.getenv("GEMINI_SYNTHESIS_MODEL", "gemini-3.5-flash")
-    GEMINI_SYNTHESIS_FALLBACK: str = os.getenv("GEMINI_SYNTHESIS_FALLBACK", "gemini-3.5-flash-lite")
+    GEMINI_SYNTHESIS_MODEL: str = os.getenv("GEMINI_SYNTHESIS_MODEL", "gemini-3.5-flash-lite")
+    GEMINI_SYNTHESIS_FALLBACK: str = os.getenv("GEMINI_SYNTHESIS_FALLBACK", "gemini-3.1-flash-lite")
     GROQ_SYNTHESIS_MODEL: str = os.getenv("GROQ_SYNTHESIS_MODEL", "openai/gpt-oss-120b")
 
     # Fast chain (agent iterations / small auxiliary calls — high free quota)
@@ -46,6 +46,25 @@ class Settings(BaseSettings):
     FAST_TIMEOUT: int = int(os.getenv("FAST_TIMEOUT", 30))
     SYNTHESIS_MAX_OUTPUT_TOKENS: int = int(os.getenv("SYNTHESIS_MAX_OUTPUT_TOKENS", 4096))
     FAST_MAX_OUTPUT_TOKENS: int = int(os.getenv("FAST_MAX_OUTPUT_TOKENS", 2048))
+
+    # Pipeline settings (M1)
+    # EMBEDDING_BACKEND: "gemini" (API-metered, zero local RAM — default everywhere)
+    # or "local" (fastembed/ONNX, opt-in on machines with headroom; requires
+    # manual `pip install fastembed` — deliberately not in requirements.txt
+    # so Render's 512MB slug stays lean).
+    EMBEDDING_BACKEND: str = os.getenv("EMBEDDING_BACKEND", "gemini")
+    FETCH_MAX_CONCURRENT: int = int(os.getenv("FETCH_MAX_CONCURRENT", 6))
+    FETCH_PER_HOST: int = int(os.getenv("FETCH_PER_HOST", 2))
+    FETCH_MAX_BYTES: int = int(os.getenv("FETCH_MAX_BYTES", 2 * 1024 * 1024))
+    FETCH_TIMEOUT: float = float(os.getenv("FETCH_TIMEOUT", 20.0))
+    # Per-source extracted-text cap. Uncapped, trafilatura extraction yields
+    # ~20k-100k chars/source -> ~100 chunks/source -> minutes of embedding
+    # pacing against the 100-content/min free-tier cap (measured: 482 chunks
+    # for 5 sources). 12k chars ~= 1,800 words — covers the substance of all
+    # but the most extreme long-form articles; article substance is heavily
+    # front-loaded. Keeps a 5-source run at ~60 chunks, inside one minute's
+    # embedding budget with headroom for retrieval-time embeddings.
+    EXTRACTION_TEXT_CAP: int = int(os.getenv("EXTRACTION_TEXT_CAP", 12000))
 
     # RAG and Agent Settings
     MAX_SOURCES: int = int(os.getenv("MAX_SOURCES", 5))

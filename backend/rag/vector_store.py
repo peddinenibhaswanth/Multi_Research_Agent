@@ -1,4 +1,23 @@
+"""
+Per-run ephemeral vector store.
+
+Corrections vs the legacy design:
+- In-memory ephemeral Chroma client per run — the old persistent store leaked
+  a permanent collection per run (7 orphaned duplicates accumulated locally;
+  unbounded growth). Research context is single-use; nothing here deserves
+  persistence. (Cross-run caching is an M4 concern and belongs at the report
+  layer, not the embedding layer.)
+- Chunks carry REAL metadata — source URL and extracted page title — instead
+  of URL-only. Trafilatura titles flow into the store here.
+- Exact-duplicate chunks are dropped before embedding: overlapping content
+  across sources (syndicated text, quotes) otherwise burns embedding quota
+  and retrieval budget on copies.
+"""
+import hashlib
+import logging
 from typing import TypedDict
+
+import chromadb
 from langchain.docstore.document import Document
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 from langchain_chroma import Chroma
@@ -6,43 +25,41 @@ from langchain_chroma import Chroma
 from config import settings
 from .embeddings import get_embedding_model
 
+logger = logging.getLogger("research-agent")
 
-class ScrapedSource(TypedDict):
+
+class ScrapedSource(TypedDict, total=False):
     url: str
     text: str
+    title: str
 
 
-def get_vector_store(collection_name: str) -> Chroma:
+def create_ephemeral_vector_store(collection_name: str) -> tuple[Chroma, chromadb.ClientAPI]:
     """
-    Initializes and returns a Chroma vector store.
-
-    This function sets up a persistent ChromaDB vector store using the directory
-    specified in the application settings. It uses the pre-configured embedding
-    model to handle vectorization of documents.
-
-    Args:
-        collection_name (str): The name of the collection within ChromaDB.
-                               This helps in namespacing different sets of documents.
-
-    Returns:
-        Chroma: An instance of the Chroma vector store, ready for use.
+    Creates an in-memory vector store for a single research run.
+    Returns (store, client) — the client handle is needed for cleanup.
     """
-    vector_store = Chroma(
+    client = chromadb.EphemeralClient()
+    store = Chroma(
         collection_name=collection_name,
-        persist_directory=settings.CHROMA_PERSIST_DIR,
         embedding_function=get_embedding_model(),
+        client=client,
     )
-    return vector_store
+    return store, client
 
 
 def create_source_documents(sources: list[ScrapedSource]) -> list[Document]:
     """
-    Converts scraped source objects into LangChain documents with source metadata.
+    Converts extracted source objects into LangChain documents carrying
+    real metadata (url + extracted title).
     """
     return [
         Document(
             page_content=source["text"],
-            metadata={"source": source["url"]},
+            metadata={
+                "source": source["url"],
+                "title": source.get("title") or "",
+            },
         )
         for source in sources
         if source.get("text") and source.get("url")
@@ -50,9 +67,7 @@ def create_source_documents(sources: list[ScrapedSource]) -> list[Document]:
 
 
 def split_source_documents(documents: list[Document]) -> list[Document]:
-    """
-    Splits source documents into chunks using the shared RAG chunking settings.
-    """
+    """Splits source documents into chunks using the shared RAG chunking settings."""
     text_splitter = RecursiveCharacterTextSplitter(
         chunk_size=settings.CHUNK_SIZE,
         chunk_overlap=settings.CHUNK_OVERLAP,
@@ -61,40 +76,38 @@ def split_source_documents(documents: list[Document]) -> list[Document]:
     return text_splitter.split_documents(documents)
 
 
-def add_texts_to_vector_store(texts: list[ScrapedSource], collection_name: str) -> Chroma:
+def dedupe_chunks(chunks: list[Document]) -> list[Document]:
+    """Drops exact-duplicate chunk content (normalized whitespace-insensitive)."""
+    seen: set[str] = set()
+    unique = []
+    for chunk in chunks:
+        fingerprint = hashlib.sha1(
+            " ".join(chunk.page_content.split()).encode("utf-8")
+        ).hexdigest()
+        if fingerprint not in seen:
+            seen.add(fingerprint)
+            unique.append(chunk)
+    dropped = len(chunks) - len(unique)
+    if dropped:
+        logger.info("ingestion dedupe dropped %d duplicate chunks", dropped)
+    return unique
+
+
+def ingest_sources(store: Chroma, sources: list[ScrapedSource]) -> list[Document]:
     """
-    Splits texts, creates documents, and adds them to the Chroma vector store.
-
-    This function takes a list of raw text strings, splits them into manageable
-    chunks using a text splitter, converts them into LangChain Document objects,
-    and finally ingests them into the specified ChromaDB collection.
-
-    Args:
-        texts (list[ScrapedSource]): Scraped source objects to be added to the store.
-        collection_name (str): The name of the collection to add the documents to.
-
-    Returns:
-        Chroma: The Chroma vector store instance after adding the new documents.
+    Documents -> chunks -> dedupe -> embed -> store.
+    Returns the final chunked documents (needed for the BM25 retriever leg).
+    Raises ValueError when nothing usable remains.
     """
-    print(f"--- Splitting and adding {len(texts)} documents to collection '{collection_name}' ---")
-    documents = create_source_documents(texts)
-    
-    # Split the documents into smaller chunks
-    chunked_documents = split_source_documents(documents)
-    
-    print(f"--- Created {len(chunked_documents)} chunks ---")
-    
-    if not chunked_documents:
+    documents = create_source_documents(sources)
+    chunks = dedupe_chunks(split_source_documents(documents))
+    logger.info("ingestion: %d sources -> %d unique chunks", len(documents), len(chunks))
+
+    if not chunks:
         raise ValueError(
-            "No usable content could be extracted from the scraped sources. "
-            "Try a different research topic or check if sources are accessible."
+            "No usable content could be extracted from the sources. "
+            "Try a different research topic."
         )
 
-    # Initialize the vector store
-    vector_store = get_vector_store(collection_name)
-    
-    # Add the chunked documents to the vector store
-    vector_store.add_documents(chunked_documents)
-    
-    print(f"--- Finished adding documents to collection '{collection_name}' ---")
-    return vector_store
+    store.add_documents(chunks)
+    return chunks

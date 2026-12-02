@@ -1,56 +1,62 @@
+from langchain.prompts import PromptTemplate
 from langchain_core.runnables import RunnablePassthrough
+
 from rag.retriever import get_retriever
-from agent.prompts import report_generation_prompt
 from models.schemas import ResearchReport
-from llm import synthesis_llm as llm_with_fallback
+from llm import synthesis_llm
+
+report_generation_prompt = PromptTemplate(
+    template="""
+**Role:** You are an expert research analyst and writer.
+Your task is to generate a comprehensive, structured, and well-written research report on a specific topic using the provided context.
+
+**Topic:**
+{topic}
+
+**Context:**
+Here is the information gathered from various online sources. Use this context exclusively to generate the report. Do not use any prior knowledge.
+---
+{context}
+---
+
+**Instructions:**
+1.  **Analyze the Context:** Carefully read and understand the provided text.
+2.  **Structure the Report:** Generate a report that strictly follows the required JSON schema.
+3.  **Synthesize, Don't Copy:** Do not copy-paste from the context. Synthesize the information to create original content for each section of the report.
+4.  **Key Findings:** The 'key_findings' section must contain exactly 5 distinct and insightful bullet points.
+5.  **Citations:** For every claim or piece of data in your report, you must cite the source. The context provided includes metadata with source information for each chunk. Use this to build the 'sources' list in the final report.
+6.  **Title:** Create a compelling and descriptive title for the report.
+
+**Output:**
+Produce the final report in the specified JSON format. Ensure all fields are populated correctly.
+""",
+    input_variables=["topic", "context"],
+)
 
 
 def format_docs(docs):
-    """
-    Formats the retrieved documents into a single string for the prompt.
-    """
+    """Formats retrieved documents into a single context string with real metadata."""
     return "\n\n".join(
-        f"Source URL: {doc.metadata.get('source', 'N/A')}\nContent: {doc.page_content}"
+        f"Source: {doc.metadata.get('title') or 'Untitled'} ({doc.metadata.get('source', 'N/A')})\n"
+        f"Content: {doc.page_content}"
         for doc in docs
     )
 
 
-def get_report_generation_chain(collection_name: str, documents: list):
+def get_report_generation_chain(vector_store, chunks: list):
     """
-    Creates and returns a LangChain Expression Language (LCEL) chain for generating
-    the final research report.
-
-    This chain performs the following steps:
-    1. Retrieves relevant documents from the vector store based on the user's topic.
-    2. Formats the retrieved documents into a single string.
-    3. Populates the report generation prompt with the topic and formatted context.
-    4. Calls the LLM to generate the report content.
-    5. Parses the LLM's output into the structured `ResearchReport` Pydantic model.
-
-    Args:
-        collection_name (str): The name of the ChromaDB collection for this research task.
-        documents (list): The list of documents to be used for the retriever.
-
-    Returns:
-        An LCEL chain that takes a topic as input and produces a ResearchReport.
+    Creates the LCEL chain for the final report: retrieve -> format -> prompt
+    -> structured LLM. Takes the run's ephemeral store and its chunks.
     """
-    print("--- Creating report generation chain ---")
+    retriever = get_retriever(vector_store, chunks)
+    structured_llm = synthesis_llm.with_structured_output(ResearchReport)
 
-    # Initialize the retriever for the given collection
-    retriever = get_retriever(collection_name, documents)
-
-    # Configure the LLM with a structured output parser for the ResearchReport schema
-    structured_llm = llm_with_fallback.with_structured_output(ResearchReport)
-
-    # Create the LCEL chain
     chain = (
         {
             "context": retriever | format_docs,
-            "topic": RunnablePassthrough()
+            "topic": RunnablePassthrough(),
         }
         | report_generation_prompt
         | structured_llm
     )
-
-    print("--- Report generation chain created successfully ---")
     return chain

@@ -121,8 +121,35 @@ class RetryingEmbeddings(Embeddings):
 
 
 def get_embedding_model():
+    """
+    Returns the configured embedding backend.
+
+    - "gemini" (default): API-metered, zero local RAM. Wrapped in the
+      rate-limiting retry wrapper — mandatory on the free tier.
+    - "local": fastembed/ONNX running on-device. Zero quota cost, ~200MB RAM
+      (vs 1-2GB for torch-based sentence-transformers — the reason fastembed
+      was chosen). Opt-in for machines with headroom; NOT for Render's 512MB
+      free instance, where the model would also re-download on every
+      spin-down. Requires manual `pip install fastembed` — deliberately not
+      in requirements.txt so the Render slug stays lean.
+    """
     global _embedding_model
-    if _embedding_model is None:
+    if _embedding_model is not None:
+        return _embedding_model
+
+    backend = settings.EMBEDDING_BACKEND.lower()
+    if backend == "local":
+        try:
+            from langchain_community.embeddings import FastEmbedEmbeddings
+        except ImportError as exc:
+            raise RuntimeError(
+                "EMBEDDING_BACKEND=local requires fastembed — install it manually "
+                "with `pip install fastembed` (kept out of requirements.txt intentionally)"
+            ) from exc
+        print("--- Initializing local fastembed model (ONNX) ---")
+        _embedding_model = FastEmbedEmbeddings(model_name="BAAI/bge-small-en-v1.5")
+        print("--- Local embedding model ready ---")
+    else:
         print("--- Initializing Google embedding model ---")
         inner = GoogleGenerativeAIEmbeddings(
             model="models/gemini-embedding-001",

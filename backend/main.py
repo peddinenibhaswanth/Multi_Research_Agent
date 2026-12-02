@@ -1,7 +1,6 @@
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.concurrency import run_in_threadpool
 from contextlib import asynccontextmanager
 import asyncio
 import json
@@ -24,9 +23,7 @@ logger = logging.getLogger("research-agent")
 
 from config import settings
 from models.schemas import ResearchRequest, ResearchReport
-from agent.research_agent import run_agent_and_get_scraped_texts
-from rag.vector_store import add_texts_to_vector_store
-from chains.report_chain import get_report_generation_chain
+from pipeline.core import run_research_pipeline
 
 
 def _ping_gemini(model: str, timeout: int = 15) -> str | None:
@@ -158,54 +155,23 @@ async def health_check():
 @app.post("/api/research", response_model=ResearchReport, tags=["Research"])
 async def research_endpoint(request: ResearchRequest):
     """
-    The main endpoint to trigger the AI research agent.
-    It takes a topic and max_sources, runs the full research pipeline,
-    and returns a structured research report.
+    Triggers the research pipeline: plan -> search -> fetch -> ingest -> synthesize.
+    Fully async-native — no threadpool indirection.
     """
     try:
-        # Define a synchronous function to run the entire pipeline
-        def sync_pipeline():
-            # 1. Run the ReAct agent to search and scrape web content
-            texts = run_agent_and_get_scraped_texts(request.topic, request.max_sources)
-            if not texts:
-                return None, "Could not find or scrape any relevant sources. Please try a different topic."
-
-            # 2. Create a unique collection name
-            collection_name = create_collection_name(request.topic)
-
-            # 3. Add texts to vector store
-            # add_texts_to_vector_store(texts, collection_name)
-            try:
-                add_texts_to_vector_store(texts, collection_name)
-            except ValueError as ve:
-                return None, str(ve)
-
-            # 4. Create the report generation chain
-            report_chain = get_report_generation_chain(collection_name, texts)
-
-            # 5. Invoke the chain to generate the final report
-            print("--- Generating final report ---")
-            final_report = report_chain.invoke(request.topic)
-            print("--- Final report generated ---")
-            return final_report, None
-
-        # Run the synchronous pipeline in a thread pool to avoid blocking the event loop
-        final_report, error_message = await run_in_threadpool(sync_pipeline)
-
-        if error_message:
-            raise HTTPException(status_code=404, detail=error_message)
-
-        return final_report
-
+        result = await run_research_pipeline(request.topic, request.max_sources)
+        return result["report"]
+    except ValueError as ve:
+        # User-safe pipeline outcomes (no results, no extractable content)
+        raise HTTPException(status_code=404, detail=str(ve))
     except Exception as e:
-        print("\n===== FULL ERROR =====")
-        traceback.print_exc()
-        print("======================\n")
-
+        logger.error("research pipeline error: " + traceback.format_exc())
         raise HTTPException(
             status_code=500,
             detail=f"An unexpected error occurred: {e}"
         )
+
+
 if __name__ == "__main__":
     """
     Main entry point to run the FastAPI application using uvicorn.
