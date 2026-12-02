@@ -2,7 +2,7 @@ from langchain_core.runnables import RunnablePassthrough
 from rag.retriever import get_retriever
 from agent.prompts import report_generation_prompt
 from models.schemas import ResearchReport
-from llm import llm_with_fallback
+from llm import synthesis_llm as llm_with_fallback
 
 
 def format_docs(docs):

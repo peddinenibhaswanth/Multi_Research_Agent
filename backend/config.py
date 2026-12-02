@@ -18,8 +18,36 @@ class Settings(BaseSettings):
     # ChromaDB Settings
     CHROMA_PERSIST_DIR: str = os.getenv("CHROMA_PERSIST_DIR", "./chroma_db")
 
+    # ------------------------------------------------------------------
+    # Model registry — every model name is env-overridable because model
+    # retirement is a WHEN, not an IF (two hardcoded models in this project
+    # died within months of each other: gemini-2.0-flash and llama-3.3-70b).
+    #
+    # Primaries are pinned, versioned model names. "-latest" aliases are used
+    # ONLY as intermediate fallback tiers: they are availability-optimized
+    # (retirement-proof) but behavior-drifting (output style can shift when
+    # the provider re-points them).
+    # ------------------------------------------------------------------
+
+    # Synthesis chain (final report generation — quality matters most)
+    GEMINI_SYNTHESIS_MODEL: str = os.getenv("GEMINI_SYNTHESIS_MODEL", "gemini-3.5-flash")
+    GEMINI_SYNTHESIS_FALLBACK: str = os.getenv("GEMINI_SYNTHESIS_FALLBACK", "gemini-3.5-flash-lite")
+    GROQ_SYNTHESIS_MODEL: str = os.getenv("GROQ_SYNTHESIS_MODEL", "openai/gpt-oss-120b")
+
+    # Fast chain (agent iterations / small auxiliary calls — high free quota)
+    GEMINI_FAST_MODEL: str = os.getenv("GEMINI_FAST_MODEL", "gemini-3.5-flash-lite")
+    GEMINI_FAST_FALLBACK: str = os.getenv("GEMINI_FAST_FALLBACK", "gemini-3.1-flash-lite")
+    GROQ_FAST_MODEL: str = os.getenv("GROQ_FAST_MODEL", "openai/gpt-oss-20b")
+
+    # Per-call output budgets and failover responsiveness.
+    # max_retries=1 (set in llm.py) + these timeouts mean a dead/rate-limited
+    # model is abandoned in seconds, not minutes (library default is 6 retries!).
+    SYNTHESIS_TIMEOUT: int = int(os.getenv("SYNTHESIS_TIMEOUT", 60))
+    FAST_TIMEOUT: int = int(os.getenv("FAST_TIMEOUT", 30))
+    SYNTHESIS_MAX_OUTPUT_TOKENS: int = int(os.getenv("SYNTHESIS_MAX_OUTPUT_TOKENS", 4096))
+    FAST_MAX_OUTPUT_TOKENS: int = int(os.getenv("FAST_MAX_OUTPUT_TOKENS", 2048))
+
     # RAG and Agent Settings
-    EMBEDDING_MODEL_NAME: str = os.getenv("EMBEDDING_MODEL_NAME", "BAAI/bge-small-en-v1.5")
     MAX_SOURCES: int = int(os.getenv("MAX_SOURCES", 5))
     CHUNK_SIZE: int = int(os.getenv("CHUNK_SIZE", 1000))
     CHUNK_OVERLAP: int = int(os.getenv("CHUNK_OVERLAP", 200))
@@ -33,4 +61,3 @@ class Settings(BaseSettings):
 
 # Instantiate settings
 settings = Settings()
-

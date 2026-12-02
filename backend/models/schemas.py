@@ -1,6 +1,8 @@
 from typing import List
 from pydantic import BaseModel, Field, field_validator
 
+from config import settings
+
 
 class Source(BaseModel):
     """
@@ -35,7 +37,7 @@ class ResearchRequest(BaseModel):
     Pydantic model for the incoming API request.
     """
     topic: str = Field(..., min_length=1)
-    max_sources: int = Field(5, gt=0, le=10, description="The maximum number of sources to use for the research. Must be between 1 and 10.")
+    max_sources: int = Field(settings.MAX_SOURCES, gt=0, le=10, description="The maximum number of sources to use for the research. Must be between 1 and 10.")
 
     @field_validator("topic")
     @classmethod

@@ -1,7 +1,7 @@
 from langchain.agents import create_react_agent, AgentExecutor
 from .tools import research_tools, scrape_url, search_web_results
 from .prompts import react_agent_prompt
-from llm import llm_with_fallback
+from llm import fast_llm as llm_with_fallback
 
 
 MIN_SCRAPED_TEXT_LENGTH = 500
