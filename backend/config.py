@@ -65,6 +65,12 @@ class Settings(BaseSettings):
     # front-loaded. Keeps a 5-source run at ~60 chunks, inside one minute's
     # embedding budget with headroom for retrieval-time embeddings.
     EXTRACTION_TEXT_CAP: int = int(os.getenv("EXTRACTION_TEXT_CAP", 12000))
+    CACHE_DB_PATH: str = os.getenv("CACHE_DB_PATH", "./research_cache.db")
+    # Rate limiting: per-IP runs per hour + a global concurrency cap. The cap
+    # is the real resource protection — it bounds simultaneous RAM/quota burn
+    # absolutely, regardless of how IPs present.
+    RATE_LIMIT_PER_IP_PER_HOUR: int = int(os.getenv("RATE_LIMIT_PER_IP_PER_HOUR", 6))
+    MAX_CONCURRENT_RUNS: int = int(os.getenv("MAX_CONCURRENT_RUNS", 2))
 
     # RAG and Agent Settings
     MAX_SOURCES: int = int(os.getenv("MAX_SOURCES", 5))

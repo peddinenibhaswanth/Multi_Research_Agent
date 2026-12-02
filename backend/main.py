@@ -1,5 +1,7 @@
 import uvicorn
-from fastapi import FastAPI, HTTPException
+import time
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 import asyncio
@@ -24,6 +26,7 @@ logger = logging.getLogger("research-agent")
 from config import settings
 from models.schemas import ResearchRequest, ResearchReport
 from pipeline.core import run_research_pipeline
+from pipeline.cache import get_cached_report, store_report
 
 
 def _ping_gemini(model: str, timeout: int = 15) -> str | None:
@@ -152,24 +155,100 @@ async def health_check():
     """
     return {"status": "ok"}
 
-@app.post("/api/research", response_model=ResearchReport, tags=["Research"])
-async def research_endpoint(request: ResearchRequest):
+# ------------------------------------------------------------------
+# Rate limiting + concurrency control
+# ------------------------------------------------------------------
+# Per-IP sliding window: protects the free-tier quota from any single
+# visitor. Global concurrency cap: the real resource protection — bounds
+# simultaneous RAM/CPU/quota burn absolutely, however IPs present.
+# Requires uvicorn --proxy-headers --forwarded-allow-ips '*' on Render so
+# request.client.host is the visitor's real IP, not the proxy's.
+_run_timestamps: dict[str, list[float]] = {}
+_run_semaphore = asyncio.Semaphore(settings.MAX_CONCURRENT_RUNS)
+
+
+def check_rate_limit(client_ip: str) -> int | None:
+    """Returns seconds to wait if the IP is over budget, else None."""
+    now = time.time()
+    window = now - 3600
+    timestamps = [t for t in _run_timestamps.get(client_ip, []) if t > window]
+    _run_timestamps[client_ip] = timestamps
+    if len(timestamps) >= settings.RATE_LIMIT_PER_IP_PER_HOUR:
+        return int(timestamps[0] + 3600 - now) + 1
+    timestamps.append(now)
+    return None
+
+
+@app.post("/api/research", tags=["Research"])
+async def research_endpoint(request: ResearchRequest, raw: Request):
     """
-    Triggers the research pipeline: plan -> search -> fetch -> ingest -> synthesize.
-    Fully async-native — no threadpool indirection.
+    Streams the research pipeline as NDJSON events (one JSON object per line):
+      {"type": "stage", "stage": "...", "data": {...}}  — real pipeline progress
+      {"type": "report", "report": {...}, "cache_hit": bool, "elapsed_seconds": n}
+      {"type": "error", "detail": "..."}                — user-safe failure
+    Consumed with fetch() + response.body.getReader() on the frontend.
+    Cancellation: when the client disconnects, the stream write fails, the
+    generator closes, and the pipeline task is cancelled — quota burn stops.
     """
-    try:
-        result = await run_research_pipeline(request.topic, request.max_sources)
-        return result["report"]
-    except ValueError as ve:
-        # User-safe pipeline outcomes (no results, no extractable content)
-        raise HTTPException(status_code=404, detail=str(ve))
-    except Exception as e:
-        logger.error("research pipeline error: " + traceback.format_exc())
+    client_ip = raw.client.host if raw.client else "unknown"
+    wait = check_rate_limit(client_ip)
+    if wait is not None:
         raise HTTPException(
-            status_code=500,
-            detail=f"An unexpected error occurred: {e}"
+            status_code=429,
+            detail=f"Rate limit reached — up to {settings.RATE_LIMIT_PER_IP_PER_HOUR} runs per hour. Try again in ~{wait // 60 + 1} minutes.",
         )
+
+    if _run_semaphore.locked():
+        raise HTTPException(
+            status_code=429,
+            detail="The service is busy with other research runs right now — please retry in a minute.",
+        )
+
+    async def event_stream():
+        queue: asyncio.Queue = asyncio.Queue()
+
+        async def on_event(stage: str, data: dict):
+            await queue.put({"type": "stage", "stage": stage, "data": data})
+
+        async def runner():
+            async with _run_semaphore:
+                try:
+                    cached = get_cached_report(request.topic, request.max_sources)
+                    if cached is not None:
+                        await queue.put({"type": "stage", "stage": "cache", "data": {}})
+                        await queue.put({"type": "report", "report": cached["report"],
+                                         "cache_hit": True, "elapsed_seconds": 0})
+                        return
+                    result = await run_research_pipeline(request.topic, request.max_sources, on_event)
+                    report = result["report"]
+                    payload = report.model_dump()
+                    store_report(request.topic, request.max_sources, {"report": payload})
+                    await queue.put({"type": "report", "report": payload,
+                                     "cache_hit": False,
+                                     "elapsed_seconds": result["elapsed_seconds"]})
+                except ValueError as ve:
+                    await queue.put({"type": "error", "detail": str(ve)})
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.error("pipeline error: " + traceback.format_exc())
+                    await queue.put({"type": "error", "detail": f"An unexpected error occurred: {exc}"})
+                finally:
+                    await queue.put(None)
+
+        task = asyncio.create_task(runner())
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                yield json.dumps(item) + chr(10)
+        finally:
+            # client disconnected or stream finished — stop quota burn either way
+            if not task.done():
+                task.cancel()
+
+    return StreamingResponse(event_stream(), media_type="application/x-ndjson")
 
 
 if __name__ == "__main__":

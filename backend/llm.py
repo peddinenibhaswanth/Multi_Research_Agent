@@ -35,6 +35,8 @@ from groq import (
 )
 
 from config import settings
+from llm_timeout import wrap_with_timeout
+from llm_fallback import FallbackChain
 
 logger = logging.getLogger(__name__)
 
@@ -85,19 +87,17 @@ def build_fallback_chain(specs: list[tuple[str, str]], *, timeout: int, max_toke
     models = []
     for provider, model in specs:
         if provider == "gemini":
-            models.append(_build_gemini(model, timeout=timeout, max_output_tokens=max_tokens))
+            built = _build_gemini(model, timeout=timeout, max_output_tokens=max_tokens)
         elif provider == "groq":
-            models.append(_build_groq(model, timeout=timeout, max_tokens=max_tokens))
+            built = _build_groq(model, timeout=timeout, max_tokens=max_tokens)
         else:
             raise ValueError(f"Unknown provider in chain spec: {provider}")
+        # Hard ceiling slightly above the transport timeout: the transport
+        # handles fast errors; this backstops silent hangs (verified: the
+        # gemini async transport does not honor its own timeout param).
+        models.append(wrap_with_timeout(built, timeout + 5))
 
-    if len(models) == 1:
-        return models[0]
-
-    return models[0].with_fallbacks(
-        models[1:],
-        exceptions_to_handle=FALLBACK_EXCEPTIONS,
-    )
+    return FallbackChain(models, FALLBACK_EXCEPTIONS)
 
 
 def build_synthesis_llm():

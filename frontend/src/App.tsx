@@ -26,7 +26,8 @@ import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 type Source = {
   title: string;
   url: string;
-  key_insight: string;
+  key_insight?: string;
+  citation_count?: number;
 };
 
 type ResearchReport = {
@@ -44,6 +45,7 @@ type SavedReport = ResearchReport & {
   createdAt: string;
   durationMs: number;
   requestedSources: number;
+  cache_hit?: boolean;
 };
 
 type HealthState = "checking" | "online" | "offline";
@@ -53,12 +55,15 @@ type ReportTab = "summary" | "findings" | "analysis" | "future" | "sources";
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000").replace(/\/$/, "");
 const STORAGE_KEY = "research-agent:reports";
 
-const loadingStages = [
-  "Searching web results",
-  "Scraping selected sources",
-  "Indexing research notes",
-  "Retrieving supporting evidence",
-  "Writing structured report",
+// Real pipeline stages, in backend emission order — driven by stream events,
+// not a timer. The old time-based fake progress is gone.
+const pipelineStages = [
+  { id: "planning", label: "Planning research angles" },
+  { id: "searching", label: "Searching the web" },
+  { id: "fetching", label: "Fetching sources" },
+  { id: "fetched", label: "Extracting content" },
+  { id: "ingesting", label: "Indexing research notes" },
+  { id: "synthesizing", label: "Writing structured report" },
 ];
 
 const reportTabs: Array<{ id: ReportTab; label: string }> = [
@@ -116,7 +121,7 @@ function normalizeError(payload: unknown, fallback: string) {
 function toMarkdown(report: SavedReport) {
   const findings = report.key_findings.map((finding) => `- ${finding}`).join("\n");
   const sources = report.sources
-    .map((source, index) => `${index + 1}. [${source.title || source.url}](${source.url}) - ${source.key_insight}`)
+    .map((source, index) => `${index + 1}. [${source.title || source.url}](${source.url})${source.citation_count ? ` — cited ${source.citation_count}x` : ""}`)
     .join("\n");
 
   return `# ${report.title}
@@ -186,7 +191,7 @@ function App() {
   const [health, setHealth] = useState<HealthState>("checking");
   const [runState, setRunState] = useState<RunState>("idle");
   const [error, setError] = useState("");
-  const [stageIndex, setStageIndex] = useState(0);
+  const [currentStage, setCurrentStage] = useState("planning");
   const [elapsedMs, setElapsedMs] = useState(0);
   const [copiedSources, setCopiedSources] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -207,7 +212,7 @@ function App() {
     return [
       { label: "Findings", value: String(activeReport.key_findings.length) },
       { label: "Sources", value: String(activeReport.sources.length) },
-      { label: "Run time", value: formatElapsed(activeReport.durationMs) },
+      { label: activeReport.cache_hit ? "Run time (cached)" : "Run time", value: formatElapsed(activeReport.durationMs) },
     ];
   }, [activeReport]);
 
@@ -247,9 +252,7 @@ function App() {
     }
 
     const timer = window.setInterval(() => {
-      const elapsed = Date.now() - runStartedAt.current;
-      setElapsedMs(elapsed);
-      setStageIndex(Math.min(loadingStages.length - 1, Math.floor(elapsed / 5000)));
+      setElapsedMs(Date.now() - runStartedAt.current);
     }, 500);
 
     return () => window.clearInterval(timer);
@@ -266,7 +269,7 @@ function App() {
     runStartedAt.current = Date.now();
     setRunState("loading");
     setError("");
-    setStageIndex(0);
+    setCurrentStage("planning");
     setCopiedSources(false);
 
     try {
@@ -282,13 +285,55 @@ function App() {
         signal: controller.signal,
       });
 
-      const payload = await response.json().catch(() => null);
       if (!response.ok) {
+        const payload = await response.json().catch(() => null);
         throw new Error(normalizeError(payload, `Request failed with status ${response.status}.`));
       }
 
+      // NDJSON stream: stage events drive real progress; the report event
+      // carries the finished report. Cancelling aborts the stream, which
+      // cancels the server-side pipeline — quota burn actually stops.
+      if (!response.body) {
+        throw new Error("The server did not stream a response.");
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let payload: (ResearchReport & { cache_hit?: boolean }) | null = null;
+      let streamError: string | null = null;
+
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line.trim()) {
+            continue;
+          }
+          const event = JSON.parse(line);
+          if (event.type === "stage") {
+            setCurrentStage(event.stage === "cache" ? "complete" : event.stage);
+          } else if (event.type === "report") {
+            payload = { ...(event.report as ResearchReport), cache_hit: event.cache_hit };
+          } else if (event.type === "error") {
+            streamError = event.detail ?? "The research run failed.";
+          }
+        }
+      }
+
+      if (streamError) {
+        throw new Error(streamError);
+      }
+      if (!payload) {
+        throw new Error("The stream ended without a report.");
+      }
+
       const completedReport: SavedReport = {
-        ...(payload as ResearchReport),
+        ...payload,
         id: createId(),
         createdAt: new Date().toISOString(),
         durationMs: Date.now() - runStartedAt.current,
@@ -437,21 +482,31 @@ function App() {
             </div>
             {runState === "loading" ? (
               <div className="progress-stack">
-                <div className="progress-header">
-                  <span>{loadingStages[stageIndex]}</span>
-                  <strong>{formatElapsed(elapsedMs)}</strong>
-                </div>
-                <div className="progress-track">
-                  <span style={{ width: `${((stageIndex + 1) / loadingStages.length) * 100}%` }} />
-                </div>
-                <ol className="stage-list">
-                  {loadingStages.map((stage, index) => (
-                    <li key={stage} className={index <= stageIndex ? "stage-active" : ""}>
-                      {index < stageIndex ? <Check size={14} /> : <RadioTower size={14} />}
-                      <span>{stage}</span>
-                    </li>
-                  ))}
-                </ol>
+                {(() => {
+                  const stageIndex = Math.max(
+                    0,
+                    pipelineStages.findIndex((stage) => stage.id === currentStage),
+                  );
+                  return (
+                    <>
+                      <div className="progress-header">
+                        <span>{pipelineStages[stageIndex]?.label ?? "Working"}</span>
+                        <strong>{formatElapsed(elapsedMs)}</strong>
+                      </div>
+                      <div className="progress-track">
+                        <span style={{ width: `${((stageIndex + 1) / pipelineStages.length) * 100}%` }} />
+                      </div>
+                      <ol className="stage-list">
+                        {pipelineStages.map((stage, index) => (
+                          <li key={stage.id} className={index <= stageIndex ? "stage-active" : ""}>
+                            {index < stageIndex ? <Check size={14} /> : <RadioTower size={14} />}
+                            <span>{stage.label}</span>
+                          </li>
+                        ))}
+                      </ol>
+                    </>
+                  );
+                })()}
               </div>
             ) : (
               <div className="quiet-status">
@@ -607,7 +662,7 @@ function ReportSection({ report, tab }: { report: SavedReport; tab: ReportTab })
           <div>
             <span>Source {index + 1}</span>
             <h3>{source.title || source.url}</h3>
-            <p>{source.key_insight}</p>
+            <p>{source.citation_count ? `Cited ${source.citation_count} time${source.citation_count === 1 ? "" : "s"} in this report` : "Fetched as a source"}</p>
           </div>
           <ExternalLink size={18} />
         </a>

@@ -19,6 +19,7 @@ import time
 
 from chains.report_chain import get_report_generation_chain, assemble_report
 from rag.vector_store import create_ephemeral_vector_store, ingest_sources
+from .cache import get_cached_scrape, store_scrape
 from .fetch import Fetcher
 from .planner import plan_queries
 from .search import search_queries, select_urls
@@ -59,10 +60,34 @@ async def run_research_pipeline(topic: str, max_sources: int, on_event=None) -> 
     # 3. Select — deterministic, domain-diverse, oversampled for fetch failures
     candidate_urls = select_urls(results, max_urls=max_sources * FETCH_OVERSAMPLE)
 
-    # 4. Fetch — bounded parallel, SSRF-validated, trafilatura extraction
+    # 4. Fetch — bounded parallel, SSRF-validated, trafilatura extraction.
+    # Scrape cache: URLs extracted within the TTL skip the network entirely.
     await emit("fetching", {"url_count": len(candidate_urls)})
+    cached_hits: dict[str, dict] = {}
+    to_fetch: list[str] = []
+    for url in candidate_urls:
+        hit = get_cached_scrape(url)
+        if hit and len(hit.get("text", "")) >= 500:
+            cached_hits[url] = {
+                "url": url, "final_url": url,
+                "text": hit["text"], "title": hit.get("title") or "",
+            }
+        else:
+            to_fetch.append(url)
+
     fetcher = Fetcher()
-    extracted = await fetcher.fetch_many(candidate_urls)
+    freshly_fetched = await fetcher.fetch_many(to_fetch) if to_fetch else []
+    for item in freshly_fetched:
+        store_scrape(item["url"], item["text"], item.get("title") or "")
+
+    fresh_by_url = {item["url"]: item for item in freshly_fetched}
+    extracted = [
+        cached_hits.get(url) or fresh_by_url.get(url)
+        for url in candidate_urls
+    ]
+    extracted = [e for e in extracted if e is not None]
+    if cached_hits:
+        logger.info("scrape cache: %d/%d URLs served from cache", len(cached_hits), len(candidate_urls))
 
     # Best-ranked survivors up to max_sources, input order preserved
     sources = extracted[:max_sources]
