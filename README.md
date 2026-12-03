@@ -1,48 +1,55 @@
 # 🔬 AI Research Assistant Agent
 
-An autonomous AI agent that researches any topic by searching the web, scraping multiple sources, and generating a comprehensive structured research report with citations — all in minutes.
-
+An AI research pipeline that investigates any topic — plans investigative angles, searches and fetches real web sources in parallel, and generates a structured report whose citations can **only** reference pages that were actually fetched — streamed to a React frontend in real time.
 
 ---
- 
+
 ## 🚀 Demo
 
 > **Live Demo:** [Multi Research Agent](https://multi-research-agent-ashen.vercel.app/)
 
 ---
 
-## 🧠 How It Works
+## 🧠 How It Works — Plan-and-Execute Pipeline
 
 ```
 User enters a topic
         ↓
-ReAct Agent (LangChain) starts planning
+Query Planner (1 small LLM call) → 4–5 diverse investigative angles
         ↓
-Tool 1: DuckDuckGo Search → finds relevant URLs
+Parallel web search (Tavily API, scraping fallback) → domain-diverse URL selection
         ↓
-Tool 2: Web Scraper (BeautifulSoup) → extracts text from each URL
+Parallel fetching (async) — SSRF-validated, redirect-chain-checked,
+trafilatura extraction, quality gates drop thin/bot-walled pages
         ↓
-Text is chunked → embedded → stored in ChromaDB (vector store)
+Content chunked → embedded (rate-limited) → ephemeral per-run ChromaDB
         ↓
-Ensemble Retriever (BM25 + Semantic Search) retrieves relevant chunks
+Hybrid retrieval (BM25 + semantic) → token-budgeted context
         ↓
-Gemini 2.0 Flash generates structured report using retrieved context
+Synthesis (1 LLM call) writes report with inline [N] citations
         ↓
-Structured JSON report returned to React frontend
+Verification pass: citations validated against fetched sources —
+fabricated references structurally impossible
+        ↓
+NDJSON stream → real-time progress in React frontend
 ```
+
+**Why not a ReAct agent loop?** The original version used one. Measurement showed it contributed nothing but URL selection at 5–9 LLM calls and 3–6 minutes per run — and modern tool-calling-native models structurally cannot drive text-ReAct. The intelligent part of research (decomposing a topic into angles) costs one small call; everything else is more reliable as deterministic, testable code.
 
 ---
 
 ## ✨ Features
 
-- 🤖 **Autonomous ReAct Agent** — plans and executes multi-step research without manual intervention
-- 🔍 **Multi-source Research** — searches and scrapes up to 10 web sources simultaneously
-- 🧩 **Hybrid Retrieval** — combines BM25 keyword search + semantic vector search for best results
-- 📄 **Structured Reports** — generates title, executive summary, 5 key findings, detailed analysis, future implications, and citations
-- 💾 **Persistent Vector Store** — ChromaDB stores embeddings locally per research session
-- 🔄 **LLM Fallback** — automatically falls back to Groq (Llama 3.3 70B) if Gemini is rate limited
-- 📋 **Report History** — saves all generated reports in browser for later reference
-- 📥 **Export Options** — download reports as JSON or plain text
+- 🧭 **LLM query planner** — decomposes topics into diverse investigative angles in one call
+- ⚡ **Fast** — ~23s cold runs (measured in production), instant on cache hit; 2 LLM calls per run total
+- 📡 **Real-time streaming** — NDJSON stage events with true end-to-end cancellation (client abort stops server work)
+- 🔗 **Citation integrity** — citations structurally constrained to actually-fetched sources; the LLM never writes titles/URLs, the final source list is assembled programmatically from real metadata
+- 🛡️ **SSRF-hardened fetching** — DNS resolution validation, private/loopback blocking, redirect-chain re-validation, HTML-only enforcement
+- 🔄 **Multi-provider LLM fallback chains** — Gemini lite tier → Groq gpt-oss, with measured failover in seconds; dead or congested models are skipped automatically
+- 🔍 **Resilient search** — Tavily API primary; automatic degradation to scraping engines (never breaks, just degrades)
+- 💾 **Two-layer caching** — scrape cache + report cache in SQLite; repeat topics return in <1s
+- ⏱️ **Rate limiting** — per-IP hourly caps + global concurrency cap, correct behind proxies
+- 📥 **Export** — download reports as JSON or text
 
 ---
 
@@ -51,14 +58,14 @@ Structured JSON report returned to React frontend
 ### Backend
 | Technology | Purpose |
 |---|---|
-| Python + FastAPI | REST API server |
-| LangChain | Agent framework, chains, RAG pipeline |
-| Google Gemini 2.0 Flash | Primary LLM for report generation |
-| Groq Llama 3.3 70B | Fallback LLM |
-| ChromaDB | Local persistent vector database |
-| HuggingFace Embeddings (BAAI/bge-small-en-v1.5) | Text embeddings |
-| DuckDuckGo Search | Free web search (no API key needed) |
-| BeautifulSoup4 + lxml | Web scraping and HTML parsing |
+| Python + FastAPI | Async API server, NDJSON streaming |
+| LangChain | LLM chains, structured output, hybrid retrieval |
+| Gemini 3.x flash-lite → Groq gpt-oss | Fallback-ordered LLM chains (all env-configurable) |
+| Gemini embedding-001 | Embeddings (client-side sliding-window rate limiter) |
+| ChromaDB | Ephemeral per-run vector store |
+| Tavily / ddgs | Web search (API primary, scraping fallback) |
+| trafilatura + httpx | Parallel article extraction |
+| SQLite | Two-layer caching |
 | Pydantic | Structured output validation |
 
 ### Frontend
@@ -66,7 +73,43 @@ Structured JSON report returned to React frontend
 |---|---|
 | React 19 + TypeScript | UI framework |
 | Vite | Build tool and dev server |
-| Lucide React | Icons |
+| fetch streaming reader | NDJSON consumption with abort support |
+
+---
+
+## ⚙️ Setup
+
+### Backend
+```bash
+cd backend
+pip install -r requirements.txt
+# copy .env.example to .env and fill in keys:
+#   GOOGLE_API_KEY  (required) — aistudio.google.com
+#   GROQ_API_KEY    (required) — console.groq.com
+#   TAVILY_API_KEY  (recommended) — tavily.com, free 1,000 credits/month, no card
+python main.py
+```
+
+### Frontend
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+All model names are env-overridable — see `.env.example`. The startup probe generation-pings every chain member at boot and reports truthful availability in the logs.
+
+---
+
+## 📊 Measured production numbers
+
+| Metric | Value |
+|---|---|
+| Cold run latency | ~23s |
+| Cached repeat | <1s |
+| LLM calls per run | 2 |
+| Failover through dead models | ~5s |
+| Backend tests | 29 passing |
 
 ---
 
@@ -75,188 +118,17 @@ Structured JSON report returned to React frontend
 ```
 research-agent/
 ├── backend/
-│   ├── agent/
-│   │   ├── prompts.py          # ReAct agent + report generation prompts
-│   │   ├── research_agent.py   # ReAct agent + fallback search logic
-│   │   └── tools.py            # DuckDuckGo search + web scraper tools
-│   ├── chains/
-│   │   └── report_chain.py     # LCEL report generation chain
-│   ├── models/
-│   │   └── schemas.py          # Pydantic schemas (ResearchReport, Source)
-│   ├── rag/
-│   │   ├── embeddings.py       # HuggingFace embedding model
-│   │   ├── retriever.py        # Ensemble retriever (BM25 + vector)
-│   │   └── vector_store.py     # ChromaDB vector store setup
-│   ├── config.py               # Settings and environment variables
-│   ├── llm.py                  # Gemini primary + Groq fallback LLM
-│   ├── main.py                 # FastAPI app + research endpoint
-│   └── requirements.txt        # Python dependencies
-├── frontend/
-│   └── src/
-│       └── App.tsx             # Full React UI
-├── .env.example                # Environment variable template
-└── .gitignore
+│   ├── main.py               # FastAPI: streaming endpoint, rate limiting, cache
+│   ├── llm.py / llm_fallback.py   # model registry, explicit fallback chains
+│   ├── pipeline/
+│   │   ├── core.py           # orchestrator + stage events
+│   │   ├── planner.py        # query planning call
+│   │   ├── search.py         # Tavily primary, scraping fallback, selection
+│   │   ├── fetch.py          # parallel async fetch + extraction
+│   │   ├── ssrf.py           # URL validation, redirect-chain checks
+│   │   └── cache.py          # SQLite scrape + report cache
+│   ├── chains/report_chain.py  # citation-by-index synthesis + verification
+│   ├── rag/                  # embeddings (rate-limited), retrieval, vector store
+│   └── tests/                # 29 tests: SSRF, extraction, selection, citations
+└── frontend/src/App.tsx      # streaming UI, progress, cancellation, citations
 ```
-
----
-
-## ⚙️ Setup and Installation
-
-### Prerequisites
-- Python 3.11+
-- Node.js 18+
-- Conda or virtualenv
-
-### 1. Clone the Repository
-
-```bash
-git clone https://github.com/peddinenibhaswanth/research-agent.git
-cd research-agent
-```
-
-### 2. Set Up Environment Variables
-
-```bash
-# Copy the example file
-cp .env.example .env
-
-# Fill in your API keys in .env
-```
-
-| Variable | Where to Get |
-|---|---|
-| `GOOGLE_API_KEY` | [ai.google.dev](https://ai.google.dev) — free, no credit card |
-| `GROQ_API_KEY` | [console.groq.com](https://console.groq.com) — free, no credit card |
-
-### 3. Set Up Backend
-
-```bash
-# Create conda environment
-conda create -n research-agent python=3.11 -y
-conda activate research-agent
-
-# Install dependencies
-pip install -r backend/requirements.txt
-```
-
-### 4. Run Backend
-
-```bash
-cd backend
-uvicorn main:app --reload --port 8000
-```
-
-Backend running at: `http://localhost:8000`  
-API docs available at: `http://localhost:8000/docs`
-
-### 5. Set Up and Run Frontend
-
-```bash
-# Open a new terminal
-cd frontend
-npm install
-npm run dev
-```
-
-Frontend running at: `http://localhost:5173`
-
----
-
-## 🔑 Environment Variables
-
-```bash
-# .env.example
-GOOGLE_API_KEY=your_gemini_api_key_here
-GROQ_API_KEY=your_groq_api_key_here
-CHROMA_PERSIST_DIR=./chroma_db
-EMBEDDING_MODEL_NAME=BAAI/bge-small-en-v1.5
-MAX_SOURCES=5
-CHUNK_SIZE=1000
-CHUNK_OVERLAP=200
-```
-
----
-
-## 📡 API Endpoints
-
-| Method | Endpoint | Description |
-|---|---|---|
-| GET | `/api/health` | Health check |
-| POST | `/api/research` | Run research agent |
-
-### POST /api/research
-
-**Request:**
-```json
-{
-  "topic": "AI in healthcare",
-  "max_sources": 5
-}
-```
-
-**Response:**
-```json
-{
-  "title": "AI Transforming Healthcare...",
-  "topic": "AI in healthcare",
-  "executive_summary": "...",
-  "key_findings": [
-    "finding 1",
-    "finding 2",
-    "finding 3",
-    "finding 4",
-    "finding 5"
-  ],
-  "detailed_analysis": "...",
-  "future_implications": "...",
-  "sources": [
-    {
-      "title": "Source Title",
-      "url": "https://...",
-      "key_insight": "..."
-    }
-  ]
-}
-```
-
----
-
-## 🧩 LangChain Concepts Used
-
-| Concept | Where Used |
-|---|---|
-| LLM Models | Gemini 2.0 Flash + Groq Llama 3.3 70B |
-| PromptTemplates | ReAct agent prompt + report generation prompt |
-| Structured Output | `.with_structured_output(ResearchReport)` |
-| LCEL Chains | Report generation chain with pipe operator |
-| Document Loaders | Web content via BeautifulSoup |
-| Text Splitters | `RecursiveCharacterTextSplitter` |
-| Vector Stores | ChromaDB with persistent storage |
-| Retrievers | Ensemble (BM25 + Semantic) + Contextual Compression |
-| RAG Pipeline | Full retrieval-augmented generation per report |
-| Tools | DuckDuckGo search + custom web scraper |
-| Tool Calling | Agent autonomously decides which tool to use |
-| ReAct Agent | Plans and executes multi-step research |
-| LLM Fallback | `.with_fallbacks()` for automatic failover |
-
----
-
-## 🆓 Completely Free to Run
-
-| Service | Free Tier |
-|---|---|
-| Google Gemini 2.0 Flash | 1,500 requests/day |
-| Groq Llama 3.3 70B | 1,000 requests/day |
-| DuckDuckGo Search | Unlimited |
-| ChromaDB | Local, unlimited |
-| HuggingFace Embeddings | Local, unlimited |
-
-**Total cost: ₹0**
-
----
-
-## 👨‍💻 Author
-
-**Peddineni Bhaswanth**
-- GitHub: [@peddinenibhaswanth](https://github.com/peddinenibhaswanth)
-- Email: bhaswanthpeddineni@gmail.com
