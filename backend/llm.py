@@ -106,7 +106,7 @@ def build_fallback_chain(specs: list[tuple[str, str]], *, timeout: int, max_toke
         # gemini async transport does not honor its own timeout param).
         models.append(wrap_with_timeout(built, timeout + 5))
 
-    return FallbackChain(models, FALLBACK_EXCEPTIONS)
+    return FallbackChain(models, FALLBACK_EXCEPTIONS, names=[f"{p}/{m}" for p, m in specs])
 
 
 def build_synthesis_llm():
