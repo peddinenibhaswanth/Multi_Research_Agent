@@ -155,25 +155,20 @@ def select_urls(results: list[dict], max_urls: int) -> list[str]:
     for domain_results in by_domain.values():
         domain_results.sort(key=lambda r: r["rank"])
 
-    selected: list[str] = []
-    seen_norm: set[str] = set()
-    round_idx = 0
-    while len(selected) < max_urls:
-        added_this_round = False
-        for domain in sorted(by_domain):
-            entries = by_domain[domain]
-            if round_idx < len(entries):
-                r = entries[round_idx]
-                norm = normalize_url(r["url"])
-                if norm not in seen_norm:
-                    seen_norm.add(norm)
-                    selected.append(r["url"])
-                    added_this_round = True
-                    if len(selected) >= max_urls:
-                        break
-        if not added_this_round:
-            break
-        round_idx += 1
+    # Flatten rounds into one ordering: (round, rank, original position).
+    # Round-robin across domains is preserved (round 0 = every domain's best),
+    # but WITHIN a round, entries order by result rank — not alphabetical
+    # domain name. This matters every time slots truncate mid-round (production
+    # evidence: 17 domains, 10 slots): previously the winners were chosen by
+    # alphabet, so a strong zzz.com hit lost to a weak aaa.com hit.
+    order_index = {id(r): i for i, r in enumerate(results)}
+    flat: list[tuple] = []
+    for entries in by_domain.values():
+        for rd, r in enumerate(entries):
+            flat.append((rd, r["rank"], order_index.get(id(r), 0), r["url"]))
+    flat.sort(key=lambda t: (t[0], t[1], t[2]))
+
+    selected: list[str] = [url for *_, url in flat[:max_urls]]
 
     logger.info(
         "selection: %d unique candidates -> %d selected across %d domains",

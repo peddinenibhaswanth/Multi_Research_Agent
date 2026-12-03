@@ -51,3 +51,27 @@ def test_selection_deterministic():
 def test_max_urls_respected():
     results = [make_result(f"https://d{i}.com/p", rank=i) for i in range(10)]
     assert len(select_urls(results, max_urls=4)) == 4
+
+
+def test_selection_prefers_better_rank_over_alphabetical():
+    """Regression: with fewer slots than domains, intra-round ordering must
+    follow result rank, not alphabetical domain name. zzz.com with rank 0
+    must beat aaa.com with rank 4."""
+    results = [
+        {"title": "weak", "url": "https://aaa.com/x", "snippet": "s", "query": "q", "rank": 4},
+        {"title": "strong", "url": "https://zzz.com/y", "snippet": "s", "query": "q", "rank": 0},
+    ]
+    assert select_urls(results, 1) == ["https://zzz.com/y"]
+
+
+def test_selection_still_round_robins_domains():
+    """Diversity guarantee unchanged: one result per domain before any
+    domain contributes a second."""
+    results = [
+        {"title": "a1", "url": "https://one.com/1", "snippet": "s", "query": "q", "rank": 0},
+        {"title": "a2", "url": "https://one.com/2", "snippet": "s", "query": "q", "rank": 1},
+        {"title": "b1", "url": "https://two.com/1", "snippet": "s", "query": "q", "rank": 2},
+    ]
+    selected = select_urls(results, 2)
+    assert len(selected) == 2
+    assert {u.split("/")[2] for u in selected} == {"one.com", "two.com"}

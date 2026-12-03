@@ -42,7 +42,10 @@ class FallbackChain(Runnable):
         last_exc: Exception | None = None
         for i, member in enumerate(self.members):
             try:
-                return member.invoke(input, config, **kwargs)
+                result = member.invoke(input, config, **kwargs)
+                logger.info("%s answered by %s (member %d/%d)",
+                            self.label, self._member_name(member), i + 1, len(self.members))
+                return result
             except self.exceptions as exc:
                 last_exc = exc
                 if i < len(self.members) - 1:
@@ -58,7 +61,10 @@ class FallbackChain(Runnable):
         last_exc: Exception | None = None
         for i, member in enumerate(self.members):
             try:
-                return await member.ainvoke(input, config, **kwargs)
+                result = await member.ainvoke(input, config, **kwargs)
+                logger.info("%s answered by %s (member %d/%d)",
+                            self.label, self._member_name(member), i + 1, len(self.members))
+                return result
             except self.exceptions as exc:
                 last_exc = exc
                 if i < len(self.members) - 1:

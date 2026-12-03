@@ -38,9 +38,18 @@ from config import settings
 from llm_timeout import wrap_with_timeout
 from llm_fallback import FallbackChain
 
+from pydantic import ValidationError
+from langchain_core.exceptions import OutputParserException
+
 logger = logging.getLogger(__name__)
 
 FALLBACK_EXCEPTIONS = (
+    # Model-quality failures: output that fails schema validation or parsing.
+    # A model that answers but breaks the report contract (thin analysis,
+    # wrong finding count) must fail over like any other failure — smaller
+    # backup models are exactly where schema compliance is weakest.
+    ValidationError,
+    OutputParserException,
     # Google (Gemini) failure classes
     ResourceExhausted,
     GoogleNotFound,
