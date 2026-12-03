@@ -13,7 +13,10 @@ import asyncio
 import logging
 from urllib.parse import urlparse, urlunparse, parse_qs, urlencode
 
+import httpx
 from ddgs import DDGS
+
+from config import settings
 
 logger = logging.getLogger("research-agent")
 
@@ -44,6 +47,33 @@ def normalize_url(url: str) -> str:
         return url
 
 
+def search_tavily(query: str, max_results: int = 5) -> list[dict]:
+    """
+    Tavily Search API — the datacenter-safe primary engine.
+
+    ddgs scraping is soft/hard-blocked by search engines from cloud IPs
+    (measured on Render: duckduckgo empty, brave 405/429, 13s+ connect
+    timeouts — the search phase alone consumed 52s of a 65s run). Tavily is
+    a real API built for server-side use: ~1s per query, no IP reputation
+    problem. Free tier: 1,000 credits/month hard-capped (no card, billing
+    impossible), basic search costs 1 credit. Quota exhaustion or any
+    failure falls through to the scraping chain — degraded, never dead.
+
+    Returns raw dicts in ddgs shape so downstream normalization is shared.
+    """
+    resp = httpx.post(
+        "https://api.tavily.com/search",
+        headers={"Authorization": f"Bearer {settings.TAVILY_API_KEY}"},
+        json={"query": query, "max_results": max_results, "search_depth": "basic"},
+        timeout=12,
+    )
+    resp.raise_for_status()
+    return [
+        {"title": r.get("title") or "", "href": r.get("url") or "", "body": r.get("content") or ""}
+        for r in resp.json().get("results", [])
+    ]
+
+
 def search_one_query(query: str, max_results: int = 5) -> list[dict]:
     """
     Searches one query through the engine fallback chain.
@@ -51,7 +81,16 @@ def search_one_query(query: str, max_results: int = 5) -> list[dict]:
     Synchronous (ddgs is sync) — parallelize with asyncio.to_thread.
     """
     results = []
+    if settings.TAVILY_API_KEY:
+        try:
+            results = search_tavily(query, max_results)
+            if results:
+                logger.info("search for %r succeeded via tavily api", query)
+        except Exception as exc:
+            logger.info("tavily api failed for %r: %s — scraping fallback", query, str(exc)[:120])
     for engine in ENGINE_CHAIN:
+        if results:
+            break
         try:
             with DDGS(timeout=15) as ddgs:
                 results = list(ddgs.text(query, max_results=max_results, backend=engine))

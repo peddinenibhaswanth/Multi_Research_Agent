@@ -14,6 +14,9 @@ class Settings(BaseSettings):
     # API Keys
     GOOGLE_API_KEY: str = os.getenv("GOOGLE_API_KEY", "")
     GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "")
+    # Optional but strongly recommended for deployment: real search API.
+    # Free tier 1,000 credits/month, hard-capped, no card (tavily.com).
+    TAVILY_API_KEY: str = os.getenv("TAVILY_API_KEY", "")
 
     # ChromaDB Settings
     CHROMA_PERSIST_DIR: str = os.getenv("CHROMA_PERSIST_DIR", "./chroma_db")
